@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Particle Life</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
+  canvas { display: block; }
+
+  #ui {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    color: #fff;
+    font-size: 12px;
+    background: rgba(5, 5, 15, 0.85);
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.08);
+    min-width: 200px;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 0 30px rgba(0,0,0,0.5);
+  }
+
+  #ui h1 {
+    font-size: 16px;
+    letter-spacing: 3px;
+    color: #fff;
+    margin-bottom: 2px;
+    text-transform: uppercase;
+  }
+
+  #ui .subtitle {
+    font-size: 9px;
+    color: #444;
+    letter-spacing: 2px;
+    margin-bottom: 14px;
+    text-transform: uppercase;
+  }
+
+  .stat { display: flex; justify-content: space-between; margin: 4px 0; color: #888; }
+  .stat span:last-child { color: #7ef; font-weight: bold; }
+
+  .divider { border: none; border-top: 1px solid rgba(255,255,255,0.06); margin: 12px 0; }
+
+  .matrix-label { font-size: 9px; color: #444; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 6px; }
+
+  .matrix { display: grid; gap: 2px; margin-bottom: 14px; }
+  .matrix-cell {
+    width: 18px; height: 18px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 7px;
+    cursor: default;
+  }
+
+  .species-row { display: flex; gap: 2px; align-items: center; margin: 2px 0; }
+  .species-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    flex-shrink: 0;
+    margin-right: 4px;
+    box-shadow: 0 0 4px currentColor;
+  }
+
+  btn-group { display: flex; flex-direction: column; gap: 6px; }
+
+  button {
+    width: 100%;
+    padding: 7px 10px;
+    background: rgba(255,255,255,0.05);
+    color: #aaa;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: 'Courier New', monospace;
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    transition: all 0.15s;
+    margin-top: 6px;
+    display: block;
+  }
+  button:hover {
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    border-color: rgba(255,255,255,0.25);
+  }
+  button.active {
+    background: rgba(100,200,255,0.15);
+    color: #7ef;
+    border-color: rgba(100,200,255,0.3);
+  }
+
+  .hint {
+    margin-top: 10px;
+    font-size: 9px;
+    color: #333;
+    line-height: 1.6;
+    letter-spacing: 0.5px;
+  }
+  .hint span { color: #555; }
+
+  #preset-name {
+    font-size: 9px;
+    color: #a78;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    text-align: center;
+    min-height: 12px;
+    margin-top: 4px;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <h1>Particle Life</h1>
+  <div class="subtitle">Emergent Simulation</div>
+
+  <div class="stat"><span>Particles</span><span id="sCount">—</span></div>
+  <div class="stat"><span>FPS</span><span id="sFPS">—</span></div>
+  <div class="stat"><span>Species</span><span id="sSpecies">—</span></div>
+
+  <hr class="divider">
+
+  <div class="matrix-label">Attraction Matrix</div>
+  <div id="matrix"></div>
+
+  <div id="preset-name"></div>
+
+  <button id="btnRand" onclick="loadPreset('random')">⟳ Randomize</button>
+  <button onclick="loadPreset('cells')">◈ Cells</button>
+  <button onclick="loadPreset('snakes')">∿ Snakes</button>
+  <button onclick="loadPreset('chaos')">✦ Chaos</button>
+  <button id="btnMouse" onclick="toggleMouse()" class="active">⊕ Mouse Attract</button>
+
+  <div class="hint">
+    <span>Left-click</span> attract · <span>Right-click</span> repel<br>
+    <span>Space</span> randomize · <span>G</span> toggle glow
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// --- Config ---
+const NUM_SPECIES = 6;
+const NUM_PARTICLES = 700;
+const MAX_R = 100;
+const FRICTION = 0.87;
+const FORCE_SCALE = 0.55;
+const MOUSE_R = 160;
+const MOUSE_FORCE = 1.8;
+
+const COLORS = ['#ff4757','#ffa502','#2ed573','#1e90ff','#a29bfe','#fd79a8'];
+const GLOW   = ['#ff0020','#ff8800','#00ff55','#0066ff','#7755ff','#ff3388'];
+
+// --- State ---
+let rules = [];
+let particles = [];
+let glowEnabled = true;
+let mouseEnabled = true;
+let mouse = { x: 0, y: 0, down: false, right: false };
+
+// --- Force kernel ---
+// Returns signed force magnitude for distance r, attraction coefficient a
+function kernel(r, a) {
+  const beta = 0.3;
+  const br = beta * MAX_R;
+  if (r < br) return (r / br) - 1;              // always repulse at close range
+  if (r < MAX_R) return a * (1 - Math.abs(2*r - (1+beta)*MAX_R) / ((1-beta)*MAX_R));
+  return 0;
+}
+
+// --- Presets ---
+const PRESETS = {
+  random() {
+    for (let i = 0; i < NUM_SPECIES; i++) {
+      rules[i] = [];
+      for (let j = 0; j < NUM_SPECIES; j++) rules[i][j] = Math.random()*2-1;
+    }
+    document.getElementById('preset-name').textContent = 'random';
+  },
+  cells() {
+    // Species clump together, ignore others
+    for (let i = 0; i < NUM_SPECIES; i++) {
+      rules[i] = [];
+      for (let j = 0; j < NUM_SPECIES; j++) {
+        rules[i][j] = (i === j) ? 0.9 : (Math.random() < 0.3 ? Math.random()*0.3-0.5 : -0.2);
+      }
+    }
+    document.getElementById('preset-name').textContent = 'cells';
+  },
+  snakes() {
+    // Each species chases the next, flees the previous
+    for (let i = 0; i < NUM_SPECIES; i++) {
+      rules[i] = [];
+      for (let j = 0; j < NUM_SPECIES; j++) {
+        if (j === (i+1) % NUM_SPECIES) rules[i][j] = 0.8;
+        else if (j === (i-1+NUM_SPECIES) % NUM_SPECIES) rules[i][j] = -0.6;
+        else rules[i][j] = Math.random()*0.2-0.1;
+      }
+    }
+    document.getElementById('preset-name').textContent = 'snakes';
+  },
+  chaos() {
+    // Strong random forces
+    for (let i = 0; i < NUM_SPECIES; i++) {
+      rules[i] = [];
+      for (let j = 0; j < NUM_SPECIES; j++) {
+        rules[i][j] = (Math.random() > 0.5 ? 1 : -1) * (0.5 + Math.random()*0.5);
+      }
+    }
+    document.getElementById('preset-name').textContent = 'chaos';
+  }
+};
+
+function loadPreset(name) {
+  if (PRESETS[name]) PRESETS[name]();
+  renderMatrix();
+}
+
+// --- Particles ---
+function initParticles() {
+  particles = Array.from({length: NUM_PARTICLES}, () => ({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    vx: (Math.random()-0.5)*0.5,
+    vy: (Math.random()-0.5)*0.5,
+    s: Math.floor(Math.random() * NUM_SPECIES),
+  }));
+  document.getElementById('sCount').textContent = NUM_PARTICLES;
+  document.getElementById('sSpecies').textContent = NUM_SPECIES;
+}
+
+// --- Spatial grid ---
+function buildGrid() {
+  const cs = MAX_R;
+  const cols = Math.ceil(W/cs)+1;
+  const grid = new Map();
+  for (const p of particles) {
+    const key = Math.floor(p.x/cs) + Math.floor(p.y/cs)*cols;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(p);
+  }
+  return {grid, cols, cs};
+}
+
+// --- Update ---
+function update() {
+  const {grid, cols, cs} = buildGrid();
+
+  for (const p of particles) {
+    let fx = 0, fy = 0;
+    const cx = Math.floor(p.x/cs);
+    const cy = Math.floor(p.y/cs);
+
+    for (let di = -1; di <= 1; di++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        const cell = grid.get((cx+di) + (cy+dj)*cols);
+        if (!cell) continue;
+        for (const q of cell) {
+          if (q === p) continue;
+          let dx = q.x - p.x, dy = q.y - p.y;
+          if (dx > W/2) dx -= W; else if (dx < -W/2) dx += W;
+          if (dy > H/2) dy -= H; else if (dy < -H/2) dy += H;
+          const r = Math.sqrt(dx*dx + dy*dy);
+          if (r < MAX_R && r > 0) {
+            const f = kernel(r, rules[p.s][q.s]) * FORCE_SCALE;
+            fx += f*dx/r; fy += f*dy/r;
+          }
+        }
+      }
+    }
+
+    // Mouse
+    if (mouseEnabled && mouse.down) {
+      let mx = mouse.x - p.x, my = mouse.y - p.y;
+      if (mx > W/2) mx -= W; else if (mx < -W/2) mx += W;
+      if (my > H/2) my -= H; else if (my < -H/2) my += H;
+      const mr = Math.sqrt(mx*mx + my*my);
+      if (mr < MOUSE_R && mr > 1) {
+        const dir = mouse.right ? -1 : 1;
+        const mf = dir * MOUSE_FORCE * (1 - mr/MOUSE_R);
+        fx += mf*mx/mr; fy += mf*my/mr;
+      }
+    }
+
+    p.vx = (p.vx + fx) * FRICTION;
+    p.vy = (p.vy + fy) * FRICTION;
+    p.x = ((p.x + p.vx) % W + W) % W;
+    p.y = ((p.y + p.vy) % H + H) % H;
+  }
+}
+
+// --- Matrix UI ---
+function renderMatrix() {
+  const div = document.getElementById('matrix');
+  div.innerHTML = '';
+  for (let i = 0; i < NUM_SPECIES; i++) {
+    const row = document.createElement('div');
+    row.className = 'species-row';
+    const dot = document.createElement('div');
+    dot.className = 'species-dot';
+    dot.style.background = COLORS[i];
+    dot.style.color = COLORS[i];
+    row.appendChild(dot);
+    for (let j = 0; j < NUM_SPECIES; j++) {
+      const v = rules[i][j];
+      const cell = document.createElement('div');
+      cell.className = 'matrix-cell';
+      const intensity = Math.abs(v);
+      if (v > 0) cell.style.background = `rgba(60,220,120,${0.15+intensity*0.7})`;
+      else cell.style.background = `rgba(220,60,60,${0.15+intensity*0.7})`;
+      cell.title = `${COLORS[i]} → ${COLORS[j]}: ${v.toFixed(2)}`;
+      row.appendChild(cell);
+    }
+    div.appendChild(row);
+  }
+}
+
+// --- Controls ---
+function toggleMouse() {
+  mouseEnabled = !mouseEnabled;
+  document.getElementById('btnMouse').className = mouseEnabled ? 'active' : '';
+}
+
+function toggleGlow() {
+  glowEnabled = !glowEnabled;
+}
+
+canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+canvas.addEventListener('mousedown', e => {
+  mouse.down = true;
+  mouse.right = e.button === 2;
+  document.getElementById('btnMouse').textContent = mouse.right ? '⊖ Mouse Repel' : '⊕ Mouse Attract';
+});
+canvas.addEventListener('mouseup', () => {
+  mouse.down = false;
+  document.getElementById('btnMouse').textContent = '⊕ Mouse Attract';
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); loadPreset('random'); }
+  if (e.code === 'KeyG') toggleGlow();
+});
+
+// --- Draw ---
+let lastT = 0, fpsFrames = 0, fpsClock = 0;
+
+function draw(t) {
+  requestAnimationFrame(draw);
+
+  fpsFrames++;
+  fpsClock += t - lastT;
+  if (fpsClock > 600) {
+    document.getElementById('sFPS').textContent = Math.round(fpsFrames*1000/fpsClock);
+    fpsFrames = 0; fpsClock = 0;
+  }
+  lastT = t;
+
+  // Trail fade
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Glow pass
+  if (glowEnabled) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    for (const p of particles) {
+      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 7);
+      grad.addColorStop(0, GLOW[p.s] + 'cc');
+      grad.addColorStop(1, GLOW[p.s] + '00');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 7, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Core dots
+  for (const p of particles) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2, 0, Math.PI*2);
+    ctx.fillStyle = COLORS[p.s];
+    ctx.fill();
+  }
+
+  // Mouse ring
+  if (mouseEnabled && mouse.down) {
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, MOUSE_R, 0, Math.PI*2);
+    ctx.strokeStyle = mouse.right
+      ? 'rgba(255,80,80,0.25)'
+      : 'rgba(80,200,255,0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, 4, 0, Math.PI*2);
+    ctx.fillStyle = mouse.right ? '#f55' : '#5cf';
+    ctx.fill();
+  }
+
+  update();
+}
+
+// --- Boot ---
+loadPreset('snakes');
+initParticles();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
